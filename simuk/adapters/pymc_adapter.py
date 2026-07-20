@@ -6,7 +6,7 @@ import pymc as pm
 import xarray as xr
 from arviz_base import extract
 
-from simuk.backend_adapter import BackendAdapter, get_simulator_data
+from simuk.adapters.backend_adapter import BackendAdapter, get_simulator_data
 
 
 class PymcAdapter(BackendAdapter):
