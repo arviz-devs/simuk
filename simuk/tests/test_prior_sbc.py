@@ -103,6 +103,9 @@ def test_sbc_numpyro_with_observed_data():
     )
     sbc.run_simulations()
     assert "prior_sbc" in sbc.simulations
+    reference = sbc.kept_simulation_params.ref_params
+    fitted = sbc.posteriors.isel(simulation=0)
+    assert reference["theta"].isel(sample=0).dims == fitted["theta"].isel(sample=0).dims == ("J",)
 
 
 # --- Tests with custom simulators ---
