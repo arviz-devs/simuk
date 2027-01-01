@@ -12,3 +12,15 @@ Simulation based calibration
    :toctree: generated/
 
     SBC
+
+Plotting
+--------
+
+The plotting functions use the current ArviZ style. To use the style shown in the
+examples, call ``arviz_plots.style.use("arviz-variat")`` before plotting.
+
+.. autosummary::
+   :toctree: generated/
+
+    plot_ecdf
+    plot_parameter_recovery

@@ -11,12 +11,10 @@ import xarray as xr
 from arviz_base import rcParams
 from arviz_base.labels import BaseLabeller
 from arviz_base.validate import validate_dict_argument, validate_or_use_rcparam
-from arviz_plots import plot_ecdf_pit, style
+from arviz_plots import plot_ecdf_pit
 from arviz_plots.plot_collection import PlotCollection
 from arviz_plots.plots.utils import filter_aes, get_visual_kwargs, set_wrap_layout
 from arviz_stats import eti, hdi
-
-style.use("arviz-variat")
 
 
 def plot_ecdf(sbc, **kwargs):
@@ -33,20 +31,16 @@ def plot_ecdf(sbc, **kwargs):
         and the evaluation mode in ``sbc.method``.
     **kwargs : dict, optional
         Additional keyword arguments forwarded to ``arviz_plots.plot_ecdf_pit``.
+        Pass ``group`` to override the group selected from the SBC method.
 
     Returns
     -------
     arviz_plots.PlotCollection
         The PlotCollection wrapping the ECDF plot.
     """
-    group = "posterior_sbc" if sbc.method == "posterior" else "prior_sbc"
+    kwargs.setdefault("group", "posterior_sbc" if sbc.method == "posterior" else "prior_sbc")
     kwargs.setdefault("visuals", {"xlabel": False})
-    pc = plot_ecdf_pit(
-        sbc.simulations,
-        group=group,
-        **kwargs,
-    )
-    return pc
+    return plot_ecdf_pit(sbc.simulations, **kwargs)
 
 
 def _apply_flexible_transform(
@@ -266,8 +260,8 @@ def _build_plot_assets(ds, ci_prob, labeller):
         Scatter plot coordinates (true, estimate) with dimensions
         ``("plot_axis", "simulation", "parameter")``.
     intervals : xr.DataArray
-        Vertical credible interval segment endpoints with dimensions
-        ``("plot_axis", "endpoint", "simulation", "parameter")``.
+        Vertical credible interval positions and bounds with dimensions
+        ``("plot_axis", "simulation", "parameter")``.
     titles : xr.DataArray
         Formatted string titles with dimension ``("parameter",)`` reporting
         observed coverage and binomial error margins.
@@ -306,19 +300,11 @@ def _build_plot_assets(ds, ci_prob, labeller):
         .rename("points")
     )
 
-    # vertical segments: x = true at both endpoints, y goes lower -> upper
-    true_vals = recovery.sel(quantity="true")
-    ci_low = recovery.sel(quantity="ci_low")
-    ci_high = recovery.sel(quantity="ci_high")
     intervals = (
-        xr.concat(
-            [
-                xr.concat([true_vals, true_vals], dim="endpoint"),
-                xr.concat([ci_low, ci_high], dim="endpoint"),
-            ],
-            dim="plot_axis",
-        )
-        .assign_coords(plot_axis=["x", "y"], endpoint=[0, 1])
+        recovery.sel(quantity=["true", "ci_low", "ci_high"])
+        .rename(quantity="plot_axis")
+        .assign_coords(plot_axis=["x", "y_bottom", "y_top"])
+        .transpose("plot_axis", "simulation", "parameter")
         .rename("intervals")
     )
 
@@ -404,8 +390,8 @@ def plot_parameter_recovery(
         Visuals configuration.  Keys are visual names, values are kwargs dicts.
         Use ``False`` to disable a visual.  Default is ``{}``.
 
-        Supported visuals
-        -----------------
+        The following visual keys are supported.
+
         - ``"labels"``: kwargs for ``labelled_x`` / ``labelled_y``
         - ``"reference_line"``: kwargs for the 45-degree line (``line_xy``)
         - ``"errorbar"``: kwargs for the per-simulation scatter + CI line
@@ -437,6 +423,8 @@ def plot_parameter_recovery(
     ci_prob = validate_or_use_rcparam(ci_prob, "stats.ci_prob")
     ci_kind = validate_or_use_rcparam(ci_kind, "stats.ci_kind")
     point_estimate = validate_or_use_rcparam(point_estimate, "stats.point_estimate")
+    if point_estimate not in ("mean", "median"):
+        raise ValueError("Parameter recovery supports 'mean' or 'median' point estimates")
     if backend is None:
         if plot_collection is None:
             backend = rcParams["plot.backend"]
@@ -444,7 +432,7 @@ def plot_parameter_recovery(
             backend = plot_collection.backend
     if labeller is None:
         labeller = BaseLabeller()
-    pc_kwargs = pc_kwargs or {}
+    pc_kwargs = dict(pc_kwargs or {})
     visuals = validate_dict_argument(visuals, (plot_parameter_recovery, "visuals"))
     aes_by_visuals = validate_dict_argument(
         aes_by_visuals, (plot_parameter_recovery, "aes_by_visuals")
@@ -483,11 +471,8 @@ def plot_parameter_recovery(
 
     # Setup plot collection
     if plot_collection is None:
-        pc_kwargs["figure_kwargs"] = pc_kwargs.get("figure_kwargs", {}).copy()
-        pc_kwargs["figure_kwargs"].setdefault("dpi", 200)
-        pc_kwargs["figure_kwargs"].setdefault("figsize", (16, 12))
+        pc_kwargs["figure_kwargs"] = dict(pc_kwargs.get("figure_kwargs") or {})
         pc_kwargs.setdefault("cols", ["parameter"])
-        pc_kwargs.setdefault("col_wrap", 4)
         pc_kwargs = set_wrap_layout(pc_kwargs, plot_bknd, ds[["recovery"]])
         pc = PlotCollection.wrap(ds, backend=backend, **pc_kwargs)
     else:
@@ -497,16 +482,14 @@ def plot_parameter_recovery(
     # Axis labels
     visuals_labels = get_visual_kwargs(visuals, "labels", {})
     if visuals_labels is not False:
-        visuals_labels.setdefault("size", 10)
         pc.map(azp.visuals.labelled_x, text="True Value", **visuals_labels)
-        pc.map(azp.visuals.labelled_y, text="Posterior Mean", **visuals_labels)
+        pc.map(azp.visuals.labelled_y, text=f"Posterior {point_estimate.title()}", **visuals_labels)
 
     # Reference line
     visuals_ref_line = get_visual_kwargs(visuals, "reference_line", {})
     if visuals_ref_line is not False:
         _, _, ref_line_ignore = filter_aes(pc, aes_by_visuals, "reference_line", ["simulation"])
         visuals_ref_line.setdefault("color", "B3")
-        visuals_ref_line.setdefault("linestyle", "--")
         pc.map(
             azp.visuals.line_xy,
             "reference_line",
@@ -540,14 +523,14 @@ def plot_parameter_recovery(
             **uncovered_kwargs,
         )
         pc.map(
-            azp.visuals.line_xy,
+            azp.visuals.ci_line_y,
             "intervals_covered",
             data=intervals.where(ds["covered"]),
             ignore_aes=errorbar_ignore,
             **covered_kwargs,
         )
         pc.map(
-            azp.visuals.line_xy,
+            azp.visuals.ci_line_y,
             "intervals_uncovered",
             data=intervals.where(~ds["covered"]),
             ignore_aes=errorbar_ignore,
@@ -558,7 +541,6 @@ def plot_parameter_recovery(
     ticklabels_kwargs = get_visual_kwargs(visuals, "ticklabels")
     if ticklabels_kwargs is not False:
         _, _, ticklabels_ignore = filter_aes(pc, aes_by_visuals, "ticklabels", ["simulation"])
-        ticklabels_kwargs.setdefault("size", 10)
         pc.map(
             azp.visuals.ticklabel_props,
             "ticklabels",
@@ -572,8 +554,6 @@ def plot_parameter_recovery(
     visuals_title = get_visual_kwargs(visuals, "title", {})
     if visuals_title is not False:
         _, _, title_ignore = filter_aes(pc, aes_by_visuals, "title", ["simulation"])
-        visuals_title.setdefault("color", "B1")
-        visuals_title.setdefault("size", "small")
 
         def _labelled_title(da, target, text=None, **kwargs):
             """Stock labelled_title with scalar extraction from subsetted text."""
@@ -593,12 +573,10 @@ def plot_parameter_recovery(
     # Legend (figure-level)
     visuals_legend = get_visual_kwargs(visuals, "legend", {})
     if visuals_legend is not False:
+        visuals_legend.setdefault("update_visuals", False)
         plot_bknd.legend(
             pc,
-            kwarg_list=[
-                {"color": "C0", "linestyle": "-", "width": 2},
-                {"color": "C3", "linestyle": "-", "width": 2},
-            ],
+            kwarg_list=[{"color": "C0"}, {"color": "C3"}],
             label_list=["Covered", "Not covered"],
             title="Credible interval",
             **visuals_legend,

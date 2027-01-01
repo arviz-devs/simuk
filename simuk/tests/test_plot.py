@@ -325,11 +325,11 @@ def test_build_plot_assets_shapes(recovery_ds):
     assert ref_line.dims == ("plot_axis", "endpoint", "parameter")
     assert ref_line.sizes["parameter"] == n_params
     assert points.dims == ("plot_axis", "simulation", "parameter")
-    assert intervals.dims == ("plot_axis", "endpoint", "simulation", "parameter")
+    assert intervals.dims == ("plot_axis", "simulation", "parameter")
     assert titles.dims == ("parameter",)
     assert list(ref_line.coords["plot_axis"].values) == ["x", "y"]
     assert list(points.coords["plot_axis"].values) == ["x", "y"]
-    assert list(intervals.coords["plot_axis"].values) == ["x", "y"]
+    assert list(intervals.coords["plot_axis"].values) == ["x", "y_bottom", "y_top"]
 
 
 def test_build_plot_assets_ref_line_diagonal(recovery_ds):
@@ -342,24 +342,11 @@ def test_build_plot_assets_ref_line_diagonal(recovery_ds):
 
 def test_build_plot_assets_intervals(recovery_ds):
     *_, intervals, _ = _build_plot_assets(recovery_ds, 0.89, BaseLabeller())
-    # x coordinate is the true value at both endpoints
-    x = intervals.sel(plot_axis="x")
-    np.testing.assert_allclose(x.sel(endpoint=0).values, x.sel(endpoint=1).values)
-    np.testing.assert_allclose(
-        x.sel(endpoint=0).values,
-        recovery_ds["recovery"].sel(quantity="true").transpose("simulation", "parameter").values,
-    )
-    # y goes lower -> upper
-    y0 = intervals.sel(plot_axis="y", endpoint=0)
-    y1 = intervals.sel(plot_axis="y", endpoint=1)
-    np.testing.assert_allclose(
-        y0.values,
-        recovery_ds["recovery"].sel(quantity="ci_low").transpose("simulation", "parameter").values,
-    )
-    np.testing.assert_allclose(
-        y1.values,
-        recovery_ds["recovery"].sel(quantity="ci_high").transpose("simulation", "parameter").values,
-    )
+    for axis, quantity in [("x", "true"), ("y_bottom", "ci_low"), ("y_top", "ci_high")]:
+        np.testing.assert_allclose(
+            intervals.sel(plot_axis=axis).values,
+            recovery_ds["recovery"].sel(quantity=quantity).values,
+        )
 
 
 def test_build_plot_assets_titles(recovery_ds):
@@ -483,13 +470,17 @@ def test_ppr_custom_ci_prob_posterior(sbc_posterior_with_fits):
 
 
 def test_ppr_ci_kind_hdi(sbc_with_fits):
-    pc = simuk.plot_parameter_recovery(sbc_with_fits, ci_kind="hdi")
-    assert isinstance(pc, azp.plot_collection.PlotCollection)
+    pc = simuk.plot_parameter_recovery(sbc_with_fits, ci_kind="hdi", point_estimate="median")
+    assert pc.get_target("recovery", {"parameter": "mu"}).get_ylabel() == "Posterior Median"
 
 
-def test_ppr_invalid_point_estimate(sbc_with_fits):
-    with pytest.raises(ValueError, match="is not one of"):
-        simuk.plot_parameter_recovery(sbc_with_fits, point_estimate="modddd")
+@pytest.mark.parametrize(
+    ("point_estimate", "message"),
+    [("modddd", "is not one of"), ("mode", "supports 'mean' or 'median'")],
+)
+def test_ppr_invalid_point_estimate(sbc_with_fits, point_estimate, message):
+    with pytest.raises(ValueError, match=message):
+        simuk.plot_parameter_recovery(sbc_with_fits, point_estimate=point_estimate)
 
 
 def test_ppr_invalid_ci_kind(sbc_with_fits):
@@ -528,7 +519,7 @@ def test_ppr_invalid_visual_key(sbc_with_fits):
 
 def test_ppr_pc_kwargs(sbc_with_fits):
     pc = simuk.plot_parameter_recovery(
-        sbc_with_fits, pc_kwargs={"col_wrap": 5, "figure_kwargs": {"figsize": (800, 800)}}
+        sbc_with_fits, pc_kwargs={"col_wrap": 5, "figure_kwargs": {"figsize": (8, 8)}}
     )
     assert isinstance(pc, azp.plot_collection.PlotCollection)
 
@@ -550,5 +541,5 @@ def test_plot_ecdf_posterior(sbc_posterior_with_fits, sbc_posterior_no_fits):
 
 
 def test_plot_ecdf_kwargs_forwarded(sbc_with_fits):
-    pc = simuk.plot_ecdf(sbc_with_fits, coverage=True, visuals={"xlabel": True})
+    pc = simuk.plot_ecdf(sbc_with_fits, group="prior_sbc", coverage=True, visuals={"xlabel": True})
     assert isinstance(pc, azp.plot_collection.PlotCollection)
