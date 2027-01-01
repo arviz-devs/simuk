@@ -40,10 +40,10 @@ def plot_ecdf(sbc, **kwargs):
         The PlotCollection wrapping the ECDF plot.
     """
     group = "posterior_sbc" if sbc.method == "posterior" else "prior_sbc"
+    kwargs.setdefault("visuals", {"xlabel": False})
     pc = plot_ecdf_pit(
         sbc.simulations,
         group=group,
-        visuals={"xlabel": False},
         **kwargs,
     )
     return pc
@@ -108,6 +108,11 @@ def _apply_flexible_transform(
         da,
         input_core_dims=[in_core_dims],
         output_core_dims=[out_core_dims],
+        exclude_dims=(
+            set(in_core_dims).intersection(out_core_dims)
+            if sample_out.shape != in_core_shape
+            else set()
+        ),
         vectorize=True,
     )
 
@@ -164,13 +169,41 @@ def _build_recovery_dataset(sbc, ci_prob, ci_kind, point_estimate, transform, va
         - ``covered`` : Boolean DataArray of shape (simulation, parameter) indicating whether
           the true parameter lies within the credible interval.
     """
-    # compute transformed posteriors and ref
     post_ds = sbc.posteriors[var_names]
-    transformed_post_ds = post_ds.map(_apply_flexible_transform, transform=transform)
-    ref_params = sbc.kept_simulation_params.ref_params[var_names]
+    ref_params = (
+        sbc.kept_simulation_params.ref_params[var_names]
+        .isel(sample=post_ds["simulation"])
+        .drop_vars("sample", errors="ignore")
+    )
+
+    def transform_posterior(da):
+        ref_var = ref_params[da.name]
+        param_dims = [dim for dim in ref_var.dims if dim != "simulation"]
+        ref_sizes = {dim: ref_var.sizes[dim] for dim in param_dims}
+        fit_sizes = {
+            dim: size for dim, size in da.sizes.items() if dim not in ("simulation", "sample")
+        }
+        if fit_sizes != ref_sizes:
+            raise ValueError(f"Posterior and reference parameter dimensions differ for {da.name!r}")
+
+        # Match the order of the reference values before applying positional transforms.
+        indexers = {
+            dim: ref_var.get_index(dim)
+            for dim in param_dims
+            if dim in da.indexes and dim in ref_var.indexes
+        }
+        try:
+            aligned = da.sel(indexers).transpose("simulation", "sample", *param_dims)
+        except KeyError as err:
+            raise ValueError(
+                f"Posterior and reference parameter coordinates differ for {da.name!r}"
+            ) from err
+        return _apply_flexible_transform(aligned, transform)
+
+    transformed_post_ds = post_ds.map(transform_posterior)
     transformed_trues = ref_params.map(
-        _apply_flexible_transform, transform=transform, loop_dims=("sample",)
-    ).rename_dims({"sample": "simulation"})
+        _apply_flexible_transform, transform=transform, loop_dims=("simulation",)
+    )
 
     # compute credible intervals
     ci_func = {"eti": eti, "hdi": hdi}[ci_kind]
@@ -183,36 +216,28 @@ def _build_recovery_dataset(sbc, ci_prob, ci_kind, point_estimate, transform, va
         else transformed_post_ds.median(dim="sample")
     )
 
-    # labels
     labels = _get_labels(transformed_trues, loop_dims=("simulation",))
-
-    # covered dataarray
-    covered = (ci_bounds.sel(ci_bound="lower") <= transformed_trues) & (
-        transformed_trues <= ci_bounds.sel(ci_bound="upper")
+    quantities = xr.concat(
+        [
+            transformed_trues,
+            estimates,
+            ci_bounds.sel(ci_bound="lower", drop=True),
+            ci_bounds.sel(ci_bound="upper", drop=True),
+        ],
+        dim=xr.IndexVariable("quantity", ["true", "estimate", "ci_low", "ci_high"]),
+        join="exact",
     )
-
-    def _ds_to_param_da(ds):
-        da = ds.to_stacked_array(
-            new_dim="parameter",
-            sample_dims=["simulation"],
-        )
-        return da.reset_index("parameter", drop=True).assign_coords({"parameter": labels})
-
-    covered_da = _ds_to_param_da(covered)
-    estimates_da = _ds_to_param_da(estimates)
-    transformed_trues_da = _ds_to_param_da(transformed_trues)
-    ci_low_da = _ds_to_param_da(ci_bounds.sel(ci_bound="lower", drop=True))
-    ci_high_da = _ds_to_param_da(ci_bounds.sel(ci_bound="upper", drop=True))
-
-    recovery = xr.concat(
-        [transformed_trues_da, estimates_da, ci_low_da, ci_high_da],
-        dim="quantity",
-    ).assign_coords({"quantity": ["true", "estimate", "ci_low", "ci_high"]})
-
-    recovery = recovery.transpose("simulation", "parameter", "quantity")
-    covered_da = covered_da.transpose("simulation", "parameter")
-
-    return xr.Dataset({"recovery": recovery, "covered": covered_da})
+    recovery = (
+        quantities.to_stacked_array("parameter", sample_dims=["simulation", "quantity"])
+        .reset_index("parameter", drop=True)
+        .assign_coords(parameter=labels)
+        .transpose("simulation", "parameter", "quantity")
+    )
+    true = recovery.sel(quantity="true", drop=True)
+    covered = (recovery.sel(quantity="ci_low", drop=True) <= true) & (
+        true <= recovery.sel(quantity="ci_high", drop=True)
+    )
+    return xr.Dataset({"recovery": recovery, "covered": covered})
 
 
 def _build_plot_assets(ds, ci_prob, labeller):
@@ -471,8 +496,8 @@ def plot_parameter_recovery(
     # Apply visuals
     # Axis labels
     visuals_labels = get_visual_kwargs(visuals, "labels", {})
-    visuals_labels.setdefault("size", 10)
     if visuals_labels is not False:
+        visuals_labels.setdefault("size", 10)
         pc.map(azp.visuals.labelled_x, text="True Value", **visuals_labels)
         pc.map(azp.visuals.labelled_y, text="Posterior Mean", **visuals_labels)
 

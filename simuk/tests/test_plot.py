@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import matplotlib
 
 matplotlib.use("Agg")  # noqa: E402  must be set before any figure is created
@@ -139,11 +141,12 @@ def test_apply_flexible_transform_scalar_output():
     np.testing.assert_allclose(out.values, da.mean(axis=-1).values)
 
 
-def test_apply_flexible_transform_vector_output():
+@pytest.mark.parametrize("dim", ["j", "theta_dim_0"])
+def test_apply_flexible_transform_vector_output(dim):
     # vector -> vector of different dims
     da = xr.DataArray(
         np.arange(24.0).reshape(2, 3, 4),
-        dims=["simulation", "sample", "j"],
+        dims=["simulation", "sample", dim],
         name="theta",
     )
     new_values = [1, 2, 3]
@@ -290,6 +293,27 @@ def test_build_recovery_dataset_collapsing_transform(sbc_collapsing_transform):
     )
     actual = ds["recovery"].sel(quantity="true", parameter="theta").values
     np.testing.assert_allclose(expected_theta, actual)
+
+
+def test_recovery_pairs_completed_fits_by_simulation_and_parameter():
+    posteriors = xr.Dataset(
+        {"theta": (("simulation", "sample", "school"), [[[20.0, 10.0]] * 4])},
+        coords={"simulation": [2], "school": ["B", "A"]},
+    )
+    ref_params = xr.Dataset(
+        {"theta": (("sample", "school"), [[0.0, 0.0], [1.0, 1.0], [10.0, 20.0]])},
+        coords={"sample": [71, 42, 19], "school": ["A", "B"]},
+    )
+    sbc = SimpleNamespace(
+        posteriors=posteriors,
+        kept_simulation_params=SimpleNamespace(ref_params=ref_params),
+    )
+    ds = _build_recovery_dataset(sbc, 0.89, "eti", "mean", lambda name, value: value, ["theta"])
+
+    np.testing.assert_array_equal(ds.simulation, [2])
+    np.testing.assert_array_equal(ds["recovery"].sel(quantity="true"), [[10.0, 20.0]])
+    np.testing.assert_array_equal(ds["recovery"].sel(quantity="estimate"), [[10.0, 20.0]])
+    np.testing.assert_array_equal(ds["covered"], [[True, True]])
 
 
 # ---------------------------------------------------------------------------
@@ -492,7 +516,7 @@ def test_ppr_with_preexisting_plot_collection(sbc_with_fits):
 def test_ppr_visuals_disable(sbc_with_fits):
     pc = simuk.plot_parameter_recovery(
         sbc_with_fits,
-        visuals={"reference_line": False, "legend": False},
+        visuals={"labels": False, "reference_line": False, "legend": False},
     )
     assert isinstance(pc, azp.plot_collection.PlotCollection)
 
@@ -526,5 +550,5 @@ def test_plot_ecdf_posterior(sbc_posterior_with_fits, sbc_posterior_no_fits):
 
 
 def test_plot_ecdf_kwargs_forwarded(sbc_with_fits):
-    pc = simuk.plot_ecdf(sbc_with_fits, coverage=True)
+    pc = simuk.plot_ecdf(sbc_with_fits, coverage=True, visuals={"xlabel": True})
     assert isinstance(pc, azp.plot_collection.PlotCollection)

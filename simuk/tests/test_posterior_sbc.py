@@ -3,10 +3,8 @@
 import logging
 
 import numpy as np
-import numpyro.distributions as dist
 import pymc as pm
 import pytest
-from numpyro.infer import NUTS
 
 import simuk
 
@@ -96,6 +94,7 @@ def test_posterior_sbc_with_observed_data(model_name, trace_name, request):
     )
     sbc.run_simulations()
     assert "posterior_sbc" in sbc.simulations
+    assert sbc._simulations_complete == 2
 
 
 @pytest.mark.parametrize(
@@ -116,6 +115,7 @@ def test_posterior_sbc_with_update_data(model_name, trace_name, update_data, req
     )
     sbc.run_simulations()
     assert "posterior_sbc" in sbc.simulations
+    assert sbc._simulations_complete == 2
 
 
 # ---------------------------------------------------------------------------
@@ -142,6 +142,7 @@ def test_posterior_sbc_with_custom_simulator(model_name, trace_name, simulator, 
     )
     sbc.run_simulations()
     assert "posterior_sbc" in sbc.simulations
+    assert sbc._simulations_complete == 2
 
 
 @pytest.mark.parametrize(
@@ -163,6 +164,7 @@ def test_posterior_sbc_with_augment_observed(model_name, trace_name, augment_obs
     )
     sbc.run_simulations()
     assert "posterior_sbc" in sbc.simulations
+    assert sbc._simulations_complete == 2
 
 
 @pytest.mark.parametrize(
@@ -184,6 +186,7 @@ def test_posterior_sbc_with_transform(model_name, trace_name, transform, request
     )
     sbc.run_simulations()
     assert "posterior_sbc" in sbc.simulations
+    assert sbc._simulations_complete == 2
 
 
 # ---------------------------------------------------------------------------
@@ -245,25 +248,6 @@ def test_posterior_sbc_too_many_simulations(request):
         )
 
 
-def test_posterior_sbc_numpyro_not_implemented(request):
-    """Posterior SBC is not yet implemented for NumPyro."""
-    numpyro = pytest.importorskip("numpyro")
-    trace = request.getfixturevalue("pm_simple_model_trace")
-
-    def numpyro_model(y=None):
-        mu = numpyro.sample("mu", dist.Normal(0, 5))
-        numpyro.sample("y", dist.Normal(mu, 1), obs=y)
-
-    with pytest.raises(NotImplementedError, match="only implemented for PyMC"):
-        simuk.SBC(
-            NUTS(numpyro_model),
-            method="posterior",
-            trace=trace,
-            data_dir={"y": np.array([0.0])},
-            num_simulations=5,
-        )
-
-
 def test_posterior_sbc_warnings_for_prior(caplog, request):
     """Passing posterior-only args with method='prior' should emit warnings."""
     model = request.getfixturevalue("pm_simple_model")
@@ -319,7 +303,7 @@ def test_posterior_sbc_bad_simulator_args(request):
     """Any fault in executing the simulator should raise a general ValueError."""
     model = request.getfixturevalue("pm_simple_model")
     trace = request.getfixturevalue("pm_simple_model_trace")
-    with pytest.raises(ValueError, match="Error generating prior predictive sample"):
+    with pytest.raises(ValueError, match="Error generating predictive samples"):
         sbc = simuk.SBC(
             model,
             method="posterior",

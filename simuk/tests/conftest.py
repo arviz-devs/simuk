@@ -1,11 +1,14 @@
+import jax
 import jax.numpy as jnp
 import numpy as np
 import numpyro
 import numpyro.distributions as dist
 import pymc as pm
 import pytest
+from arviz_base import from_numpyro
+from numpyro.infer import MCMC, NUTS
 
-default_rng = np.random.default_rng(1234)
+obs_data = np.random.default_rng(1234).normal(2.0, 1.0, size=20)
 
 
 @pytest.fixture(scope="session")
@@ -20,7 +23,7 @@ def general_obs_data():
 # ---------------------------------------------------------------------------
 @pytest.fixture(scope="session")
 def pm_simple_obs():
-    return default_rng.normal(2.0, 1.0, size=20)
+    return obs_data
 
 
 @pytest.fixture(scope="session")
@@ -116,3 +119,45 @@ def numpyro_eight_schools_cauchy_prior_data(general_obs_data):
 def numpyro_eight_schools_cauchy_prior_no_observed_data(general_obs_data):
     _, sigma = general_obs_data
     return {"J": 8, "sigma": sigma}
+
+
+def custom_simulator(mu, sigma, seed, **kwargs):
+    rng = np.random.default_rng(seed)
+    return {"y": rng.normal(mu, sigma, size=20)}
+
+
+def keep_only_replicated_data_augment(model, observed_data, replicated_data, idx):
+    # Custom: keep only the replicated data
+    return {var: replicated_data[var] for var in replicated_data}
+
+
+def custom_transform(param_name, param_value):
+    return param_value**2
+
+
+def simple_model_numpyro(y=None):
+    """
+    analogous to simple_model, but implemented
+    using Numpyro
+    """
+
+    mu = numpyro.sample("mu", dist.Normal(0, 5))
+    sigma = numpyro.sample("sigma", dist.HalfNormal(2))
+    numpyro.sample("y", dist.Normal(mu, sigma).expand([obs_data.shape[0]]), obs=y)
+
+
+@pytest.fixture(scope="session")
+def numpyro_nuts_kernel():
+    yield NUTS(simple_model_numpyro)
+
+
+@pytest.fixture(scope="session")
+def simple_model_numpyro_trace(numpyro_nuts_kernel):
+
+    rng_key = jax.random.PRNGKey(0)
+
+    mcmc = MCMC(numpyro_nuts_kernel, num_warmup=100, num_samples=30)
+
+    mcmc.run(rng_key=rng_key, y=obs_data)
+    mcmc.get_samples(group_by_chain=True)
+    yield from_numpyro(mcmc)
