@@ -217,6 +217,50 @@ class SBC:
         self.num_simulations = num_simulations
         self.seed = seed
         self._seeds = self._get_seeds()
+        self.method = method.lower()
+        if self.method == "posterior":
+            if trace is None:
+                raise ValueError(
+                    "When performing Posterior SBC, posterior samples from the "
+                    "original posterior are required to generate replicate datasets"
+                )
+
+            if "posterior" not in trace:
+                raise ValueError("`trace` should contain 'posterior' group")
+            if "observed_data" not in trace:
+                raise ValueError("`trace` should contain 'observed_data' group")
+            if self.num_simulations > trace["posterior"].sizes["draw"]:
+                raise ValueError(
+                    "posterior samples in `trace` should have more draws per "
+                    "chain than `num_simulations`. This is required to obtain enough "
+                    "posterior predictive samples"
+                )
+            self.trace = trace
+
+            if augment_observed is not None and not callable(augment_observed):
+                raise ValueError("`augment_observed` should be a function or None")
+            self.augment_observed = augment_observed
+
+            if update_data is not None and not callable(update_data):
+                raise ValueError("`update_data` should be a function or None")
+            self.update_data = update_data
+
+        else:
+            if update_data is not None:
+                logging.warning(
+                    "`update_data` is only supported for Posterior SBC. Ignoring...\n"
+                    "Prior SBC does not augment observations, so there is no need to "
+                    "update model data."
+                )
+            if augment_observed is not None:
+                logging.warning(
+                    "`augment_observed` is only supported for Posterior SBC. Ignoring...\n"
+                    "Prior SBC does not augment observations, so there is no need to "
+                    "augment observed data and replicated data"
+                )
+            if trace is not None:
+                logging.warning("`trace` is only used for Posterior SBC. Ignoring...")
+            trace = augment_observed = update_data = None
 
         if hasattr(model, "basic_RVs") and isinstance(model, pm.Model):
             from simuk.pymc_adapter import PymcAdapter  # noqa: PLC0415
@@ -243,15 +287,19 @@ class SBC:
             self.model = self.numpyro_model.model
             self.data_dir = data_dir if data_dir is not None else {}
             self.adapter = NumpyroAdapter(
-                self.data_dir, self.numpyro_model, self.model, simulator, self._seeds[0]
+                self.data_dir,
+                self.numpyro_model,
+                self.model,
+                simulator,
+                self._seeds[0],
+                augment_observed,
+                update_data,
+                trace,
             )
         else:
             raise ValueError(
                 "model should be one of pymc.Model, bambi.Model, or numpyro.infer.mcmc.MCMCKernel"
             )
-
-        if method == "posterior" and self.engine != "pymc":
-            raise NotImplementedError("Currently, Posterior SBC is only implemented for PyMC")
 
         self.progress_bar = progress_bar
 
@@ -288,49 +336,6 @@ class SBC:
                 raise ValueError("`transform` should be a function or None")
             self._transform = transform
 
-        self.method = method.lower()
-        if self.method == "posterior":
-            if trace is None:
-                raise ValueError(
-                    "When performing Posterior SBC, posterior samples from the "
-                    "original posterior are required to generate replicate datasets"
-                )
-            if "posterior" not in trace:
-                raise ValueError("`trace` should contain 'posterior' group")
-            if "observed_data" not in trace:
-                raise ValueError("`trace` should contain 'observed_data' group")
-            if self.num_simulations > trace["posterior"].sizes["draw"]:
-                raise ValueError(
-                    "posterior samples in `trace` should have more draws per "
-                    "chain than `num_simulations`. This is required to obtain enough "
-                    "posterior predictive samples"
-                )
-            self.trace = trace
-
-            if augment_observed is not None and not callable(augment_observed):
-                raise ValueError("`augment_observed` should be a function or None")
-            self.augment_observed = augment_observed
-
-            if update_data is not None and not callable(update_data):
-                raise ValueError("`update_data` should be a function or None")
-            self.update_data = update_data
-
-        else:
-            if update_data is not None:
-                logging.warning(
-                    "`update_data` is only supported for Posterior SBC. Ignoring...\n"
-                    "Prior SBC does not augment observations, so there is no need to "
-                    "update model data."
-                )
-            if augment_observed is not None:
-                logging.warning(
-                    "`augment_observed` is only supported for Posterior SBC. Ignoring...\n"
-                    "Prior SBC does not augment observations, so there is no need to "
-                    "augment observed data and replicated data"
-                )
-            if trace is not None:
-                logging.warning("`trace` is only used for Posterior SBC. Ignoring...")
-
     def _get_seeds(self):
         """Set the random seed, and generate seeds for all the simulations."""
         rng = np.random.default_rng(self.seed)
@@ -351,8 +356,8 @@ class SBC:
             {group_name: self.simulations},
             attrs={
                 "/": {
-                    "inferece_library": self.engine,
-                    "inferece_library_version": version(self.engine),
+                    "inference_library": self.engine,
+                    "inference_library_version": version(self.engine),
                     "modeling_interface": "simuk",
                     "modeling_interface_version": version("simuk"),
                 }
@@ -489,8 +494,8 @@ class SBC:
 
                 self._simulations_complete += 1
                 progress.update()
-        except Exception:
-            _log.exception("Stopping simulation. An error occurred during simulations:")
+        except Exception as e:
+            _log.exception("Stopping simulation. An error occurred during simulations:", exc_info=e)
         finally:
             if self._simulations_complete:
                 if self.keep_fits:
