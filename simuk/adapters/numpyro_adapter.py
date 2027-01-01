@@ -9,7 +9,7 @@ from arviz_base import dict_to_dataset, extract, from_numpyro
 from numpyro.handlers import seed, trace
 from numpyro.infer import MCMC, Predictive
 
-from simuk.backend_adapter import BackendAdapter, get_simulator_data
+from simuk.adapters.backend_adapter import BackendAdapter, get_simulator_data
 
 log = logging.getLogger(__name__)
 

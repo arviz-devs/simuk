@@ -1,66 +1,124 @@
-"""Tests for Posterior SBC (method='posterior')."""
-
 import jax
+import jax.numpy as jnp
 import numpy as np
-import numpyro as npo
+import numpyro
 import numpyro.distributions as dist
 import pymc as pm
 import pytest
 from arviz_base import from_numpyro
 from numpyro.infer import MCMC, NUTS
 
-default_rng = np.random.default_rng(1234)
+obs_data = np.random.default_rng(1234).normal(2.0, 1.0, size=20)
 
-# ---------------------------------------------------------------------------
-# Test data
-# ---------------------------------------------------------------------------
 
-obs_data = default_rng.normal(2.0, 1.0, size=20)  # (20,)
-x_obs = np.linspace(0, 1, 20)  # (20,)
-y_obs_reg = 1.5 * x_obs + default_rng.normal(0, 0.5, size=20)  # (20,)
-
-# ---------------------------------------------------------------------------
-# PyMC models and traces
-# ---------------------------------------------------------------------------
-
-with pm.Model() as simple_model:
-    mu = pm.Normal("mu", mu=0, sigma=5)
-    sigma = pm.HalfNormal("sigma", sigma=2)
-    y_data = pm.Data("y_data", obs_data)
-    pm.Normal("y", mu=mu, sigma=sigma, observed=y_data)
-
-with simple_model:
-    trace_simple = pm.sample(
-        draws=30,
-        tune=30,
-        chains=1,
-        random_seed=123,
-        progressbar=False,
-        compute_convergence_checks=False,
-    )
-
-coords = {"obs_id": np.arange(len(y_obs_reg))}
-with pm.Model(coords=coords) as reg_model:
-    x = pm.Data("x", x_obs, dims="obs_id")
-    y_data = pm.Data("y_data", y_obs_reg, dims="obs_id")
-    slope = pm.Normal("slope", mu=0, sigma=5)
-    sigma_reg = pm.HalfNormal("sigma", sigma=2)
-    pm.Normal("y", mu=slope * x, sigma=sigma_reg, observed=y_data, dims="obs_id")
-
-with reg_model:
-    trace_reg = pm.sample(
-        draws=30,
-        tune=30,
-        chains=1,
-        random_seed=123,
-        progressbar=False,
-        compute_convergence_checks=False,
-    )
+@pytest.fixture(scope="session")
+def general_obs_data():
+    y = np.array([28.0, 8.0, -3.0, 7.0, -1.0, 1.0, 18.0, 12.0])
+    sigma = np.array([15.0, 10.0, 16.0, 11.0, 9.0, 11.0, 10.0, 18.0])
+    return y, sigma
 
 
 # ---------------------------------------------------------------------------
-# Custom simulator and callback functions
+# PyMC fixtures
 # ---------------------------------------------------------------------------
+@pytest.fixture(scope="session")
+def pm_simple_obs():
+    return obs_data
+
+
+@pytest.fixture(scope="session")
+def pm_centered_eight_model(general_obs_data):
+    """Fixture for the centered eight schools model."""
+    y, sigma = general_obs_data
+
+    with pm.Model() as model:
+        mu = pm.Normal("mu", mu=0, sigma=5)
+        tau = pm.HalfCauchy("tau", beta=5)
+        theta = pm.Normal("theta", mu=mu, sigma=tau, shape=8)
+        pm.Normal("y", mu=theta, sigma=sigma, observed=y)
+
+    return model
+
+
+@pytest.fixture(scope="session")
+def pm_centered_eight_no_observed_model(general_obs_data):
+    """Fixture for the centered eight schools model."""
+    _, sigma = general_obs_data
+
+    with pm.Model() as model:
+        mu = pm.Normal("mu", mu=0, sigma=5)
+        tau = pm.HalfCauchy("tau", beta=5)
+        theta = pm.Normal("theta", mu=mu, sigma=tau, shape=8)
+        pm.Normal("y", mu=theta, sigma=sigma)
+
+    return model
+
+
+@pytest.fixture(scope="session")
+def pm_simple_model(pm_simple_obs):
+    with pm.Model() as model:
+        mu = pm.Normal("mu", mu=0, sigma=5)
+        sigma = pm.HalfNormal("sigma", sigma=2)
+        y_data = pm.Data("y_data", pm_simple_obs)
+        pm.Normal("y", mu=mu, sigma=sigma, observed=y_data)
+
+    return model
+
+
+@pytest.fixture(scope="session")
+def pm_simple_model_trace(pm_simple_model):
+    with pm_simple_model:
+        trace_simple = pm.sample(
+            draws=30,
+            tune=30,
+            chains=1,
+            random_seed=123,
+            progressbar=False,
+            compute_convergence_checks=False,
+        )
+
+    return trace_simple
+
+
+# ---------------------------------------------------------------------------
+# Numpyro fixtures
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="session")
+def numpyro_eight_schools_cauchy_prior():
+    def _numpyro_eight_schools_cauchy_prior(J, sigma, y=None):
+        mu = numpyro.sample("mu", dist.Normal(0, 5))
+        tau = numpyro.sample("tau", dist.HalfCauchy(5))
+        with numpyro.plate("J", J):
+            theta = numpyro.sample("theta", dist.Normal(mu, tau))
+        numpyro.sample("y", dist.Normal(theta, sigma), obs=y)
+
+    return _numpyro_eight_schools_cauchy_prior
+
+
+@pytest.fixture(scope="session")
+def numpyro_eight_schools_cauchy_prior_no_observed():
+    def _numpyro_eight_schools_cauchy_prior_no_observed(J, sigma, y=None):
+        mu = numpyro.sample("mu", dist.Normal(0, 5))
+        tau = numpyro.sample("tau", dist.HalfCauchy(5))
+        with numpyro.plate("J", J):
+            theta = numpyro.sample("theta", dist.Normal(mu, tau))
+        if y is not None:
+            log_likelihood = jnp.sum(dist.Normal(theta, sigma).log_prob(y))
+            numpyro.factor("custom_likelihood", log_likelihood)
+
+    return _numpyro_eight_schools_cauchy_prior_no_observed
+
+
+@pytest.fixture(scope="session")
+def numpyro_eight_schools_cauchy_prior_data(general_obs_data):
+    y, sigma = general_obs_data
+    return {"J": 8, "sigma": sigma, "y": y}
+
+
+@pytest.fixture(scope="session")
+def numpyro_eight_schools_cauchy_prior_no_observed_data(general_obs_data):
+    _, sigma = general_obs_data
+    return {"J": 8, "sigma": sigma}
 
 
 def custom_simulator(mu, sigma, seed, **kwargs):
@@ -68,27 +126,9 @@ def custom_simulator(mu, sigma, seed, **kwargs):
     return {"y": rng.normal(mu, sigma, size=20)}
 
 
-def custom_augment_observed(model, observed_data, replicated_data, idx):
-    # Custom: only keep the last 10 original obs + all replicated
-    return {
-        var: np.concatenate([observed_data[var].values[-10:], replicated_data[var]])
-        for var in replicated_data
-    }
-
-
 def keep_only_replicated_data_augment(model, observed_data, replicated_data, idx):
     # Custom: keep only the replicated data
     return {var: replicated_data[var] for var in replicated_data}
-
-
-def update_data_reg(model, augmented_data, idx):
-    """Resize covariates and coords to match augmented data."""
-    n_aug = len(augmented_data["y"])
-    x_aug = np.tile(x_obs, n_aug // len(x_obs) + 1)[:n_aug]
-    pm.set_data(
-        {"x": x_aug, "y_data": augmented_data["y"]},
-        coords={"obs_id": np.arange(n_aug)},
-    )
 
 
 def custom_transform(param_name, param_value):
@@ -101,9 +141,9 @@ def simple_model_numpyro(y=None):
     using Numpyro
     """
 
-    mu = npo.sample("mu", dist.Normal(0, 5))
-    sigma = npo.sample("sigma", dist.HalfNormal(2))
-    y = npo.sample("y", dist.Normal(mu, sigma).expand([obs_data.shape[0]]), obs=y)
+    mu = numpyro.sample("mu", dist.Normal(0, 5))
+    sigma = numpyro.sample("sigma", dist.HalfNormal(2))
+    numpyro.sample("y", dist.Normal(mu, sigma).expand([obs_data.shape[0]]), obs=y)
 
 
 @pytest.fixture(scope="session")
