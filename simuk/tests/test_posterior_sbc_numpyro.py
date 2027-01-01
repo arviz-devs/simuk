@@ -107,7 +107,8 @@ def test_posterior_sbc_augments_observations_with_covariates_and_factor(shape):
     sbc.run_simulations()
 
     assert sbc._simulations_complete == 1
-    np.testing.assert_array_equal(sbc.posteriors[0]["observation_count"].values, 2 * x.size)
+    posterior = sbc.posteriors.isel(simulation=0)
+    np.testing.assert_array_equal(posterior["observation_count"].values, 2 * x.size)
 
 
 def test_prior_sbc_preserves_observation_shape_with_factor():
@@ -129,7 +130,7 @@ def test_prior_sbc_preserves_observation_shape_with_factor():
     sbc.run_simulations()
 
     assert sbc._simulations_complete == 1
-    assert sbc.posteriors[0]["theta"].sizes["obs"] == 4
+    assert sbc.posteriors.isel(simulation=0)["theta"].sizes["obs"] == 4
 
 
 def test_prior_sbc_ignores_posterior_arguments(numpyro_nuts_kernel, caplog):

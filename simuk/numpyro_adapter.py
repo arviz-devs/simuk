@@ -112,7 +112,9 @@ class NumpyroAdapter(BackendAdapter):
         samples = predictive(
             jax.random.PRNGKey(seeds[0]), **self._model_inputs(self.observed_model_vars)
         )
+
         prior = {k: v for k, v in samples.items() if k not in self.observed_vars}
+
         if self.simulator:
             results = []
             for i, vals in enumerate(zip(*prior.values())):
@@ -122,11 +124,12 @@ class NumpyroAdapter(BackendAdapter):
             prior_pred = {
                 key: np.asarray([result[key] for result in results]) for key in results[0]
             }
+            prior_pred = dict_to_dataset(prior_pred, sample_dims=["sample"])
         else:
             prior_pred = {k: v for k, v in samples.items() if k in self.observed_model_vars}
+            prior_pred = dict_to_dataset(prior_pred, sample_dims=["sample"], dims=self.dims)
 
-        prior = dict_to_dataset(prior, sample_dims=["sample"])
-        prior_pred = dict_to_dataset(prior_pred, sample_dims=["sample"])
+        prior = dict_to_dataset(prior, sample_dims=["sample"], dims=self.dims)
 
         return prior, prior_pred
 
