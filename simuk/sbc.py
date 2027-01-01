@@ -260,6 +260,7 @@ class SBC:
                 )
             if trace is not None:
                 logging.warning("`trace` is only used for Posterior SBC. Ignoring...")
+            trace = augment_observed = update_data = None
 
         if hasattr(model, "basic_RVs") and isinstance(model, pm.Model):
             from simuk.pymc_adapter import PymcAdapter  # noqa: PLC0415
@@ -358,7 +359,7 @@ class SBC:
                     "inference_library": self.engine,
                     "inference_library_version": version(self.engine),
                     "modeling_interface": "simuk",
-                    "modeling_interface_version": "TODO ROLLBACK",
+                    "modeling_interface_version": version("simuk"),
                 }
             },
         )

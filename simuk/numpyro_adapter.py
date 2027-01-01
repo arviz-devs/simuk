@@ -54,11 +54,16 @@ class NumpyroAdapter(BackendAdapter):
         self.model = model
         self.simulator = simulator
         self.augment_observed = augment_observed
+        self.model_params = set(inspect.signature(self.model).parameters)
         if trace is not None:
             self.posterior = extract(trace, group="posterior", keep_dataset=True)
             self.observed_data = trace["observed_data"]
             self.data_dir = {
-                **{v: self.observed_data[v].values for v in self.observed_data.data_vars},
+                **{
+                    name: data.values
+                    for name, data in self.observed_data.data_vars.items()
+                    if name in self.model_params
+                },
                 **data_dir,
             }
         self._extract_model_info(single_seed)
@@ -88,7 +93,9 @@ class NumpyroAdapter(BackendAdapter):
                 self.numpyro_model.model, posterior_samples=to_numpyro_trace(posterior)
             )
 
-            samples = predictive(jax.random.PRNGKey(seeds[0]))
+            samples = predictive(
+                jax.random.PRNGKey(seeds[0]), **self._model_inputs(self.observed_model_vars)
+            )
             posterior_predictive = {
                 k: v for k, v in samples.items() if k in self.observed_model_vars
             }
@@ -102,12 +109,9 @@ class NumpyroAdapter(BackendAdapter):
     def get_prior_predictive_samples(self, num_samples, seeds):
         """Generate samples to use for the simulations using numpyro."""
         predictive = Predictive(self.model, num_samples=num_samples)
-        free_vars_data = {
-            k: v
-            for k, v in self.data_dir.items()
-            if k not in self.observed_vars and k in self.model_params
-        }
-        samples = predictive(jax.random.PRNGKey(seeds[0]), **free_vars_data)
+        samples = predictive(
+            jax.random.PRNGKey(seeds[0]), **self._model_inputs(self.observed_model_vars)
+        )
         prior = {k: v for k, v in samples.items() if k not in self.observed_vars}
         if self.simulator:
             results = []
@@ -126,8 +130,14 @@ class NumpyroAdapter(BackendAdapter):
 
         return prior, prior_pred
 
+    def _model_inputs(self, observed_vars):
+        return {
+            name: value
+            for name, value in self.data_dir.items()
+            if name in self.model_params and name not in observed_vars
+        }
+
     def _extract_model_info(self, single_seed):
-        self.model_params = set(inspect.signature(self.model).parameters.keys())
         with trace() as tr:
             with seed(rng_seed=int(single_seed)):
                 self.numpyro_model.model(**self.data_dir)
@@ -172,7 +182,7 @@ class NumpyroAdapter(BackendAdapter):
 
     def simulation_params_no_simulator(self, ref_params, predictive):
         return NumpyroSimulationParams(
-            observed_vars=self.observed_vars,
+            observed_vars=self.observed_model_vars,
             observed_model_vars=self.observed_model_vars,
             var_names=self.var_names,
             ref_params=ref_params,
@@ -188,56 +198,35 @@ class NumpyroAdapter(BackendAdapter):
         mcmc = MCMC(self.numpyro_model, **sample_kwargs)
         rng_seed = jax.random.PRNGKey(seed)
 
+        vars_to_observations = replicated_data
         if method == "posterior":
             observed_data = self.observed_data
+            replicated_data = {
+                name: np.expand_dims(data, axis=0) for name, data in replicated_data.items()
+            }
 
             if self.augment_observed is not None:
-                augmented_data = self.augment_observed(
+                vars_to_observations = self.augment_observed(
                     self.model, observed_data, replicated_data, simulation_idx
                 )
             else:
-                # Default: stack original and replicated observations along a new
-                # leading replication axis, (1, ...) + (n_rep, ...) -> (1 + n_rep, ...).
-                # NumPyro broadcasts the likelihood over this axis, so each row is
-                # scored as an independent dataset given the same parameters.
-                def default_merge_with_logging(var_name):
-                    left = observed_data[var_name].values
-                    # This is to support (n_obs,) shaped arrays
-                    if left.ndim == 1:
-                        left = np.expand_dims(left, axis=0)
-                    right = replicated_data[var_name]
-                    try:
-                        return np.concatenate([left, right])
-                    except ValueError:
-                        log.warning(
-                            "Can't concatenate. Observed data dimensions %s vs"
-                            " replicated data dimensions %s",
-                            left.shape,
-                            right.shape,
-                        )
-                        raise
+                vars_to_observations = {}
+                for name in simulation_parameters.observed_model_vars:
+                    original = observed_data[name].values
+                    replicate = replicated_data[name]
+                    # Preserve an existing batch of observations. If the original and the
+                    # new observation have the same rank, add the replication axis to both.
+                    if original.ndim == replicate.ndim - 1:
+                        original = np.expand_dims(original, axis=0)
+                    vars_to_observations[name] = np.concatenate([original, replicate])
 
-                augmented_data = {
-                    var_name: default_merge_with_logging(var_name)
-                    for var_name in simulation_parameters.observed_vars
-                }
-
-            vars_to_observations = augmented_data
-        else:
-            # Prior  SBC simply uses the generated prior predictive replicated data
-            vars_to_observations = replicated_data
-
-        free_vars_data = {
-            k: v
-            for k, v in self.data_dir.items()
-            if k not in simulation_parameters.observed_model_vars and k in self.model_params
-        }
-        prior_predictive_args = {
+        free_vars_data = self._model_inputs(simulation_parameters.observed_model_vars)
+        observed_args = {
             k: v
             for k, v in vars_to_observations.items()
             if k in simulation_parameters.observed_model_vars
         }
-        mcmc.run(rng_seed, **free_vars_data, **prior_predictive_args)
+        mcmc.run(rng_seed, **free_vars_data, **observed_args)
 
         extracted = extract(
             from_numpyro(mcmc, dims=self.dims, pred_dims=self.dims),
@@ -251,12 +240,8 @@ class NumpyroAdapter(BackendAdapter):
         return ref_params, predictive
 
     def replicate(self, predictive, idx, simulation_params):
-        """Return a dictionary of (replication_size,trailing dims) arrays.
-
-        For now replication_size is fixed to one.
-        """
         return {
-            var_name: np.expand_dims(predictive[var_name].isel(sample=idx).values, axis=0)
+            var_name: predictive[var_name].isel(sample=idx).values
             for var_name in simulation_params.observed_vars
         }
 

@@ -1,7 +1,14 @@
 from collections import ChainMap
+from importlib.metadata import version
 
+import jax
+import jax.numpy as jnp
 import numpy as np
+import numpyro
+import numpyro.distributions as dist
 import pytest
+from arviz_base import from_numpyro
+from numpyro.infer import MCMC, NUTS
 
 import simuk
 from simuk.tests.conftest import (
@@ -66,10 +73,83 @@ def test_posterior_sbc_numpyro(simple_model_numpyro_trace, numpyro_nuts_kernel):
     assert sbc.engine == "numpyro"
     assert "posterior_sbc" in sbc.simulations
     assert sbc.simulations.attrs["inference_library"] == "numpyro"
+    assert sbc.simulations.attrs["modeling_interface_version"] == version("simuk")
 
     posterior_sbc = sbc.simulations["posterior_sbc"]
     assert posterior_sbc.creation_library == "ArviZ"
     assert posterior_sbc.dims == ChainMap({"chain": 1, "draw": 2})
+
+
+@pytest.mark.parametrize("shape", [(), (2, 3)])
+def test_posterior_sbc_augments_observations_with_covariates_and_factor(shape):
+    def model(x, y=None):
+        beta = numpyro.sample("beta", dist.Normal(0, 1))
+        numpyro.factor("penalty", -0.5 * beta**2)
+        numpyro.sample("y", dist.Normal(beta * x, 1).to_event(x.ndim), obs=y)
+        numpyro.deterministic("observation_count", 0 if y is None else y.size)
+
+    x = jnp.ones(shape)
+    kernel = NUTS(model)
+    sample_kwargs = {"num_warmup": 10, "num_samples": 5, "progress_bar": False}
+    fit = MCMC(kernel, **sample_kwargs)
+    fit.run(jax.random.PRNGKey(42), x=x, y=x)
+    sbc = simuk.SBC(
+        kernel,
+        method="posterior",
+        trace=from_numpyro(fit),
+        data_dir={"x": x},
+        seed=42,
+        num_simulations=1,
+        sample_kwargs=sample_kwargs,
+        progress_bar=False,
+    )
+
+    sbc.run_simulations()
+
+    assert sbc._simulations_complete == 1
+    np.testing.assert_array_equal(sbc.posteriors[0]["observation_count"].values, 2 * x.size)
+
+
+def test_prior_sbc_preserves_observation_shape_with_factor():
+    def model(y=None):
+        numpyro.factor("penalty", jnp.array(-1.0))
+        with numpyro.plate("obs", 4 if y is None else y.shape[0]):
+            theta = numpyro.sample("theta", dist.Normal(0, 1))
+            numpyro.sample("y", dist.Normal(theta, 1), obs=y)
+
+    sbc = simuk.SBC(
+        NUTS(model),
+        data_dir={"y": jnp.ones(4)},
+        seed=42,
+        num_simulations=1,
+        sample_kwargs={"num_warmup": 10, "num_samples": 5},
+        progress_bar=False,
+    )
+
+    sbc.run_simulations()
+
+    assert sbc._simulations_complete == 1
+    assert sbc.posteriors[0]["theta"].sizes["obs"] == 4
+
+
+def test_prior_sbc_ignores_posterior_arguments(numpyro_nuts_kernel, caplog):
+    sbc = simuk.SBC(
+        numpyro_nuts_kernel,
+        data_dir={"y": obs_data},
+        trace=object(),
+        augment_observed=object(),
+        update_data=object(),
+        seed=42,
+        num_simulations=1,
+        sample_kwargs={"num_warmup": 10, "num_samples": 5},
+        progress_bar=False,
+    )
+
+    sbc.run_simulations()
+
+    assert sbc._simulations_complete == 1
+    for argument in ("trace", "augment_observed", "update_data"):
+        assert f"`{argument}` is only" in caplog.text
 
 
 def test_posterior_sbc_with_transform(simple_model_numpyro_trace, numpyro_nuts_kernel):
